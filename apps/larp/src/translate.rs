@@ -18,10 +18,10 @@ use larp_shader::{io, resource};
 use crate::shader::{MAX_FILE, Source, sources};
 use larp_hle::modules::d3d12x::shader_replace;
 
-/// The environment switches `larp translate` reads, for its `--help`
-/// (`docs/environment-variables.md` has the full text).
+/// The RDNA4 switches `larp translate` reads, for its `--help`
+/// (`docs/environment-variables.md` has the full text and the other switches).
 pub(crate) const ENV_HELP: &str = "\
-Environment:
+RDNA4 environment switches:
   LARP_RDNA4=1         Translate for an AMD RDNA4 (gfx12) host, for the whole run. Unset,
                        or any value but 1 (0 included), translates for the general target,
                        whatever GPU this machine has. Only this command acts on it: it
@@ -192,7 +192,7 @@ pub fn run(
     shader_replace::open().map_err(anyhow::Error::msg)?;
     // `LARP_HOST_MAX_WAVE=32`: translate as for a host whose waves have
     // at most 32 lanes (as the runtime does on such a card).
-    if let Some(n) = std::env::var("LARP_HOST_MAX_WAVE").ok().and_then(|v| v.parse().ok()) {
+    if let Some(n) = host_max_wave_from_env(std::env::var("LARP_HOST_MAX_WAVE").ok().as_deref()) {
         larp_shader::emit::set_host_max_wave(n);
     }
     // `LARP_RDNA4=1` (exactly `1`, surrounding whitespace ignored): target an RDNA4 host
@@ -203,6 +203,11 @@ pub fn run(
     // adapter alone (an exact AMD device-ID list, never under Wine); only this command acts
     // on this switch.
     larp_shader::emit::pin_host_rdna4(std::env::var("LARP_RDNA4").is_ok_and(|v| v.trim() == "1"));
+    let nvidia = std::env::var("LARP_HOST_NVIDIA").ok().is_some_and(|v| {
+        let s = v.trim();
+        s == "1" || s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("true")
+    });
+    larp_shader::emit::set_host_nvidia(nvidia);
     let dll = validate.then(Validator::default_path).flatten();
     if validate {
         Validator::load(dll.as_deref()).map_err(anyhow::Error::msg)?;
@@ -840,4 +845,29 @@ fn tally_structured(program: &ir::Program, s: &structure::Structured, t: &mut Ta
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Parses the `LARP_HOST_MAX_WAVE` override. Trim shell-added whitespace,
+/// as other LARP switches do.
+fn host_max_wave_from_env(value: Option<&str>) -> Option<u32> {
+    value.and_then(|value| value.trim().parse().ok())
+}
+
+#[cfg(test)]
+mod host_max_wave_tests {
+    use super::host_max_wave_from_env;
+
+    #[test]
+    fn host_max_wave_accepts_shell_whitespace() {
+        assert_eq!(host_max_wave_from_env(Some("32 ")), Some(32));
+        assert_eq!(host_max_wave_from_env(Some(" 64\n")), Some(64));
+        assert_eq!(host_max_wave_from_env(Some("\t32\r\n")), Some(32));
+    }
+
+    #[test]
+    fn host_max_wave_ignores_missing_or_invalid_values() {
+        for value in [None, Some(""), Some("   "), Some("abc"), Some("4294967296")] {
+            assert_eq!(host_max_wave_from_env(value), None, "{value:?}");
+        }
+    }
 }
